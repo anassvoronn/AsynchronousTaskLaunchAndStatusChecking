@@ -1,9 +1,7 @@
 package org.nastya.dto;
 
-import lombok.Data;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotNull;
 
-@Data
-public class CreateTask {
-
-    private Integer durationSeconds;
+public record CreateTask(@NotNull @Min(1) Integer durationSeconds) {
 }

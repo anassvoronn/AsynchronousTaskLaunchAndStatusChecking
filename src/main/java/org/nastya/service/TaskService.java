@@ -1,44 +1,46 @@
 package org.nastya.service;
 
-import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.nastya.dto.Task;
 import org.nastya.enums.TaskStatus;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class TaskService {
     private final ExecutorService executorService;
-    private final Map<String, Task> tasks = new ConcurrentHashMap<>();
+    private final Map<String, CompletableFuture<Task>> tasks = new ConcurrentHashMap<>();
 
-    public String createTask(Integer durationSeconds) {
-        if (durationSeconds == null || durationSeconds <= 0) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "durationSeconds must be greater than 0");
-        }
-        String taskId = UUID.randomUUID().toString();
+    public UUID createTask(Integer durationSeconds) {
+        UUID taskId = UUID.randomUUID();
         Task task = Task.builder()
-                .taskId(UUID.fromString(taskId))
+                .taskId(taskId)
                 .status(TaskStatus.PENDING)
                 .durationSeconds(durationSeconds)
                 .createdAt(Instant.now())
                 .build();
-        tasks.put(taskId, task);
-        executorService.submit(() -> executeTask(taskId));
+        CompletableFuture<Task> future =
+                CompletableFuture.supplyAsync(() -> executeTask(task), executorService);
+        tasks.put(taskId.toString(), future);
         return taskId;
     }
 
-    private void executeTask(String taskId) {
-        Task task = tasks.get(taskId);
+    private Task executeTask(Task task) {
         try {
+            log.info("Задача {} выполняется в потоке {}",
+                    task.getTaskId(),
+                    Thread.currentThread().getName());
+
             task.setStatus(TaskStatus.RUNNING);
             task.setStartedAt(Instant.now());
 
@@ -52,21 +54,45 @@ public class TaskService {
             task.setStatus(TaskStatus.FAILED);
             task.setFinishedAt(Instant.now());
             task.setError(e.getMessage());
-        }
-    }
-
-    public Task getTask(String taskId) {
-        Task task = tasks.get(taskId);
-        if (task == null) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND,
-                    "Task with id " + taskId + " not found"
-            );
+            log.error("Ошибка при выполнении задачи {}: {}", task.getTaskId(), e.getMessage(), e);
         }
         return task;
     }
 
-    @PreDestroy
-    public void shutdown() {
-        executorService.shutdown();
+    public Task getTask(String taskId) {
+        CompletableFuture<Task> future = tasks.get(taskId);
+
+        return mapFutureToTask(taskId, future);
+    }
+
+    public List<Task> getAllTasks() {
+        return tasks.entrySet()
+                .stream()
+                .map(entry -> mapFutureToTask(entry.getKey(), entry.getValue()))
+                .toList();
+    }
+
+    private Task mapFutureToTask(String taskId, CompletableFuture<Task> future) {
+        if (!future.isDone()) {
+            return Task.builder()
+                    .taskId(UUID.fromString(taskId))
+                    .createdAt(Instant.now())
+                    .startedAt(Instant.now())
+                    .finishedAt(Instant.now())
+                    .status(TaskStatus.RUNNING)
+                    .build();
+        }
+
+        if (future.isCompletedExceptionally()) {
+            return Task.builder()
+                    .taskId(UUID.fromString(taskId))
+                    .createdAt(Instant.now())
+                    .startedAt(Instant.now())
+                    .finishedAt(Instant.now())
+                    .status(TaskStatus.FAILED)
+                    .build();
+        }
+
+        return future.getNow(null);
     }
 }
