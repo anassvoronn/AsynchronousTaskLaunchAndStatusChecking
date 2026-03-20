@@ -6,6 +6,7 @@ import org.nastya.enums.TaskStatus;
 
 import java.time.Instant;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 @Data
 @Builder
@@ -16,6 +17,5 @@ public class Task {
     Instant createdAt;
     Instant startedAt;
     Instant finishedAt;
-    String result;
-    String error;
+    CompletableFuture<Task> future;
 }

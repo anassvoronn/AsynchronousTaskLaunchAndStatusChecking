@@ -4,95 +4,157 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.nastya.dto.Task;
 import org.nastya.enums.TaskStatus;
+import org.nastya.repository.TaskRegistry;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
+import java.util.concurrent.*;
 
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class TaskService {
-    private final ExecutorService executorService;
-    private final Map<String, CompletableFuture<Task>> tasks = new ConcurrentHashMap<>();
+    private final ThreadPoolExecutor threadPoolExecutor;
+    private final TaskRegistry taskRegistry;
 
     public UUID createTask(Integer durationSeconds) {
+
         UUID taskId = UUID.randomUUID();
-        Task task = Task.builder()
+
+        log.info("Creating new task: id={}, duration={} seconds", taskId, durationSeconds);
+
+        Task task = buildTask(taskId, durationSeconds);
+
+        CompletableFuture<Task> future = startAsyncTask(task);
+        task.setFuture(future);
+
+        taskRegistry.save(task);
+
+        return taskId;
+    }
+
+    public Task getTask(UUID taskId) {
+        log.debug("Fetching task: id={}", taskId);
+        Task task = taskRegistry.get(taskId);
+
+        if (task == null) {
+            log.warn("Task not found: id={}", taskId);
+        }
+        return task;
+    }
+
+    public List<Task> getAllTasks() {
+        log.debug("Fetching all tasks. Total count={}", taskRegistry.size());
+        return taskRegistry.getAll();
+    }
+
+    public void cancelAllTasks() {
+        log.warn("Cancelling all running tasks...");
+        int cancelledCount = 0;
+
+        threadPoolExecutor.getQueue().clear();
+
+        for (Task task : taskRegistry.getAll()) {
+            CompletableFuture<Task> future = task.getFuture();
+            if (future != null && !future.isDone()) {
+                boolean cancelled = future.cancel(true);
+                if (cancelled) {
+                    task.setStatus(TaskStatus.CANCELLED);
+                    task.setFinishedAt(Instant.now());
+                    cancelledCount++;
+                }
+            }
+        }
+        log.info("All tasks cancellation completed. Cancelled count={}", cancelledCount);
+    }
+
+    public void deleteAllTasks() {
+        log.warn("Deleting all tasks from registry...");
+        cancelAllTasks();
+        int totalBeforeClear = taskRegistry.size();
+        taskRegistry.clear();
+        log.info("Task registry cleared. Removed={}", totalBeforeClear);
+    }
+
+    private Task buildTask(UUID taskId, Integer durationSeconds) {
+        return Task.builder()
                 .taskId(taskId)
                 .status(TaskStatus.PENDING)
                 .durationSeconds(durationSeconds)
                 .createdAt(Instant.now())
                 .build();
-        CompletableFuture<Task> future =
-                CompletableFuture.supplyAsync(() -> executeTask(task), executorService);
-        tasks.put(taskId.toString(), future);
-        return taskId;
     }
 
-    private Task executeTask(Task task) {
+    private CompletableFuture<Task> startAsyncTask(Task task) {
+        return CompletableFuture
+                .supplyAsync(() -> runTask(task), threadPoolExecutor)
+                .orTimeout(30, TimeUnit.SECONDS)
+                .whenComplete((t, ex) -> {
+                    if (ex instanceof TimeoutException) {
+                        Thread.currentThread().interrupt();
+                    }
+                    completeTask(task, ex);
+                });
+    }
+
+    private Task runTask(Task task) {
+        log.info("Task started: id={}, thread={}",
+                task.getTaskId(),
+                Thread.currentThread().getName());
+
+        task.setStatus(TaskStatus.RUNNING);
+        task.setStartedAt(Instant.now());
+
         try {
-            log.info("Задача {} выполняется в потоке {}",
-                    task.getTaskId(),
-                    Thread.currentThread().getName());
+            executeTask(task.getDurationSeconds());
+            return task;
 
-            task.setStatus(TaskStatus.RUNNING);
-            task.setStartedAt(Instant.now());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.warn("InterruptedException caught!");
+            throw new RuntimeException("Task interrupted", e);
+        }
+    }
 
-            Thread.sleep(task.getDurationSeconds() * 1000L);
-
+    private void completeTask(Task task, Throwable ex) {
+        task.setFinishedAt(Instant.now());
+        if (ex == null) {
             task.setStatus(TaskStatus.SUCCESS);
-            task.setFinishedAt(Instant.now());
-            task.setResult("Completed in " + task.getDurationSeconds() + " seconds");
+            log.info("Task completed successfully: id={}", task.getTaskId());
+            return;
+        }
 
-        } catch (Exception e) {
+        Throwable cause = ex instanceof CompletionException
+                ? ex.getCause()
+                : ex;
+
+        if (cause instanceof CancellationException) {
+            task.setStatus(TaskStatus.CANCELLED);
+
+            log.warn("Task cancelled: id={}", task.getTaskId());
+
+        } else if (cause instanceof TimeoutException) {
             task.setStatus(TaskStatus.FAILED);
-            task.setFinishedAt(Instant.now());
-            task.setError(e.getMessage());
-            log.error("Ошибка при выполнении задачи {}: {}", task.getTaskId(), e.getMessage(), e);
+            log.error("Task timeout: id={}", task.getTaskId());
+
+        } else {
+            task.setStatus(TaskStatus.FAILED);
+
+            log.error("Task failed: id={}, error={}",
+                    task.getTaskId(),
+                    ex.getMessage(),
+                    ex);
         }
-        return task;
     }
 
-    public Task getTask(String taskId) {
-        CompletableFuture<Task> future = tasks.get(taskId);
+    private void executeTask(Integer durationSeconds) throws InterruptedException {
+        log.debug("Executing task logic: duration={} seconds, thread={}",
+                durationSeconds,
+                Thread.currentThread().getName());
 
-        return mapFutureToTask(taskId, future);
+        Thread.sleep(durationSeconds * 1000L);
     }
 
-    public List<Task> getAllTasks() {
-        return tasks.entrySet()
-                .stream()
-                .map(entry -> mapFutureToTask(entry.getKey(), entry.getValue()))
-                .toList();
-    }
-
-    private Task mapFutureToTask(String taskId, CompletableFuture<Task> future) {
-        if (!future.isDone()) {
-            return Task.builder()
-                    .taskId(UUID.fromString(taskId))
-                    .createdAt(Instant.now())
-                    .startedAt(Instant.now())
-                    .finishedAt(Instant.now())
-                    .status(TaskStatus.RUNNING)
-                    .build();
-        }
-
-        if (future.isCompletedExceptionally()) {
-            return Task.builder()
-                    .taskId(UUID.fromString(taskId))
-                    .createdAt(Instant.now())
-                    .startedAt(Instant.now())
-                    .finishedAt(Instant.now())
-                    .status(TaskStatus.FAILED)
-                    .build();
-        }
-
-        return future.getNow(null);
-    }
 }

@@ -6,6 +6,7 @@ import org.nastya.dto.CreatedTask;
 import org.nastya.dto.Task;
 import jakarta.validation.Valid;
 import org.nastya.service.TaskService;
+
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -24,12 +25,22 @@ public class TaskController {
     }
 
     @GetMapping("/{taskId}")
-    public Task getTask(@PathVariable String taskId) {
+    public Task getTask(@PathVariable UUID taskId) {
         return taskService.getTask(taskId);
     }
 
     @GetMapping
     public List<Task> getAllTasks() {
         return taskService.getAllTasks();
+    }
+
+    @PostMapping("/cancel")
+    public void cancelAll() {
+        taskService.cancelAllTasks();
+    }
+
+    @DeleteMapping
+    public void deleteAll() {
+        taskService.deleteAllTasks();
     }
 }

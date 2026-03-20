@@ -9,7 +9,7 @@ import java.util.concurrent.*;
 public class ExecutorConfig {
 
     @Bean(destroyMethod = "shutdown")
-    public ExecutorService executorService() {
+    public ThreadPoolExecutor executorService() {
         return new ThreadPoolExecutor(5, 5,
                 0L, TimeUnit.MILLISECONDS,
                 new LinkedBlockingQueue<>(10),
