@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicReference;
 
 @Slf4j
 @Service
@@ -61,7 +62,7 @@ public class TaskService {
             if (future != null && !future.isDone()) {
                 boolean cancelled = future.cancel(true);
                 if (cancelled) {
-                    task.setStatus(TaskStatus.CANCELLED);
+                    task.getStatus().set(TaskStatus.CANCELLED);
                     task.setFinishedAt(Instant.now());
                     cancelledCount++;
                 }
@@ -81,7 +82,7 @@ public class TaskService {
     private Task buildTask(UUID taskId, Integer durationSeconds) {
         return Task.builder()
                 .taskId(taskId)
-                .status(TaskStatus.PENDING)
+                .status(new AtomicReference<>(TaskStatus.PENDING))
                 .durationSeconds(durationSeconds)
                 .createdAt(Instant.now())
                 .build();
@@ -104,7 +105,7 @@ public class TaskService {
                 task.getTaskId(),
                 Thread.currentThread().getName());
 
-        task.setStatus(TaskStatus.RUNNING);
+        task.getStatus().set(TaskStatus.RUNNING);
         task.setStartedAt(Instant.now());
 
         try {
@@ -121,7 +122,7 @@ public class TaskService {
     private void completeTask(Task task, Throwable ex) {
         task.setFinishedAt(Instant.now());
         if (ex == null) {
-            task.setStatus(TaskStatus.SUCCESS);
+            task.getStatus().set(TaskStatus.SUCCESS);
             log.info("Task completed successfully: id={}", task.getTaskId());
             return;
         }
@@ -131,16 +132,16 @@ public class TaskService {
                 : ex;
 
         if (cause instanceof CancellationException) {
-            task.setStatus(TaskStatus.CANCELLED);
+            task.getStatus().set(TaskStatus.CANCELLED);
 
             log.warn("Task cancelled: id={}", task.getTaskId());
 
         } else if (cause instanceof TimeoutException) {
-            task.setStatus(TaskStatus.FAILED);
+            task.getStatus().set(TaskStatus.FAILED);
             log.error("Task timeout: id={}", task.getTaskId());
 
         } else {
-            task.setStatus(TaskStatus.FAILED);
+            task.getStatus().set(TaskStatus.FAILED);
 
             log.error("Task failed: id={}, error={}",
                     task.getTaskId(),

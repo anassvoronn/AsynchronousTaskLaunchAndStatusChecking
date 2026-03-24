@@ -7,12 +7,13 @@ import org.nastya.enums.TaskStatus;
 import java.time.Instant;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 
 @Data
 @Builder
 public class Task {
     UUID taskId;
-    TaskStatus status;
+    AtomicReference<TaskStatus> status;
     int durationSeconds;
     Instant createdAt;
     Instant startedAt;
